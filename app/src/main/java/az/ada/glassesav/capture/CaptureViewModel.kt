@@ -17,6 +17,9 @@ import az.ada.glassesav.pipeline.I420
 import az.ada.glassesav.pipeline.MediaHub
 import az.ada.glassesav.pipeline.SessionRecorder
 import az.ada.glassesav.pipeline.VideoFrameProcessor
+import az.ada.glassesav.translate.Lang
+import az.ada.glassesav.translate.LiveTranslator
+import az.ada.glassesav.BuildConfig
 import com.meta.wearable.dat.camera.types.StreamState
 import com.meta.wearable.dat.camera.types.VideoQuality
 import com.meta.wearable.dat.core.Wearables
@@ -110,6 +113,17 @@ data class UiState(
     val replayVideoPath: String? = null,
     val lastError: String? = null,
     val events: List<String> = emptyList(),
+    // Live translation (translate/LiveTranslator): speech-to-text -> translation -> speech on the glasses.
+    /** False when no Gemini API key was built into the app (gemini_api_key in local.properties). */
+    val translationAvailable: Boolean = false,
+    val translationEnabled: Boolean = true,
+    /** Language the other person speaks; the wearer hears the other language. */
+    val translateFrom: Lang = Lang.EN,
+    /** Test option: play translations wherever Android routes them if the glasses' speakers are unavailable. */
+    val allowPhoneSpeaker: Boolean = false,
+    val translationStatus: String = "",
+    /** Translated sentences of this session, oldest first. In memory only; cleared at the next Start (SR9). */
+    val turns: List<LiveTranslator.Turn> = emptyList(),
 )
 
 class CaptureViewModel(app: Application) : AndroidViewModel(app) {
@@ -183,7 +197,28 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
         }
       }
 
+  /** Live translation; null when the app was built without a Gemini API key. */
+  private val translator: LiveTranslator? =
+      BuildConfig.GEMINI_API_KEY.takeIf { it.isNotBlank() }?.let { key ->
+        LiveTranslator(
+            context = app,
+            apiKey = key,
+            glassesName = { _state.value.devices.firstOrNull { it.link == "CONNECTED" }?.name },
+            onTurn = { t ->
+              _state.update { s ->
+                val i = s.turns.indexOfFirst { it.id == t.id }
+                val turns = if (i >= 0) s.turns.toMutableList().also { it[i] = t } else s.turns + t
+                s.copy(turns = turns.takeLast(MAX_TURNS))
+              }
+              t.error?.let { setError("Translation #${t.id}: $it") }
+            },
+            onStatus = { msg -> _state.update { it.copy(translationStatus = msg) } },
+            onLog = { log(it) },
+        )
+      }
+
   init {
+    _state.update { it.copy(translationAvailable = translator != null, translationEnabled = translator != null) }
     hub.addVideoProcessor(previewRenderer)
     hub.addAudioProcessor(replay)
     // Remove unsaved captures left behind if the app was killed before (SR9).
@@ -193,7 +228,8 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
     viewModelScope.launch {
       controller.sessionState.collect { s ->
         _state.update { it.copy(sessionState = s) }
-        if (s == DeviceSessionState.STOPPED && _state.value.capturing) {
+        // Only an UNEXPECTED stop is an error; our own stopCapture() also ends in STOPPED.
+        if (s == DeviceSessionState.STOPPED && _state.value.capturing && !stopping) {
           setError("Glasses session ended (disconnected, folded, or stopped by the glasses).")
           stopCapture()
         }
@@ -295,6 +331,25 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
 
   fun setFrameRate(f: Int) = _state.update { if (it.capturing) it else it.copy(frameRate = f) }
 
+  fun setTranslationEnabled(on: Boolean) =
+      _state.update { if (it.capturing || !it.translationAvailable) it else it.copy(translationEnabled = on) }
+
+  /** Can be changed during a capture: sentences still waiting in the old direction are dropped. */
+  fun setTranslateFrom(lang: Lang) {
+    if (_state.value.translateFrom == lang) return
+    _state.update { it.copy(translateFrom = lang) }
+    translator?.let {
+      it.from = lang
+      it.stop()
+      if (_state.value.capturing) log("Translation direction: ${lang.title} -> ${lang.other.title}")
+    }
+  }
+
+  fun setAllowPhoneSpeaker(on: Boolean) {
+    _state.update { it.copy(allowPhoneSpeaker = on) }
+    translator?.allowPhoneSpeaker = on
+  }
+
 
   // ---------------------------------------------------------------- capture
 
@@ -356,7 +411,15 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
           hub.addAudioProcessor(it)
           it.logEvent("start mode=${s.audioMode} quality=${s.videoQuality} fps=${s.frameRate}")
         }
-    _state.update { it.copy(savedDir = null) }
+    _state.update { it.copy(savedDir = null, turns = emptyList(), translationStatus = "") }
+    val t = translator
+    if (t != null && s.translationEnabled) {
+      t.from = s.translateFrom
+      t.allowPhoneSpeaker = s.allowPhoneSpeaker
+      hub.addAudioProcessor(t)
+      _state.update { it.copy(translationStatus = "Listening (${s.translateFrom.title} -> ${s.translateFrom.other.title})") }
+      log("Live translation on: ${s.translateFrom.title} -> ${s.translateFrom.other.title}")
+    }
     _state.update {
       it.copy(
           capturing = true,
@@ -503,11 +566,28 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  /** True while stopCapture() runs, so the session's own STOPPED event isn't treated as an error. */
+  private var stopping = false
+
   fun stopCapture() {
-    if (!_state.value.capturing) return
+    if (!_state.value.capturing || stopping) return
+    stopping = true
+    try {
+      stopCaptureInternal()
+    } finally {
+      stopping = false
+    }
+  }
+
+  private fun stopCaptureInternal() {
     log("=== Capture stop ===")
     statsJob?.cancel()
     statsJob = null
+    translator?.let {
+      hub.removeAudioProcessor(it)
+      it.stop()
+      _state.update { s -> s.copy(translationStatus = "") }
+    }
     audioCapture?.let { cap ->
       log("Route report AT STOP:\n" + diagnostics.snapshot(cap.record))
       cap.stop()
@@ -696,11 +776,13 @@ class CaptureViewModel(app: Application) : AndroidViewModel(app) {
     }
     diagnostics.unregister()
     stopPlayback()
+    translator?.shutdown()
     hub.shutdown()
     super.onCleared()
   }
 
   private companion object {
     const val TAG = "GlassesAV"
+    const val MAX_TURNS = 30
   }
 }

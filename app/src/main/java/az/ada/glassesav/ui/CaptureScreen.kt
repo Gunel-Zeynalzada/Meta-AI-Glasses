@@ -16,10 +16,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,6 +39,8 @@ import android.widget.VideoView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import az.ada.glassesav.capture.CaptureViewModel
 import az.ada.glassesav.capture.UiState
+import az.ada.glassesav.translate.GeminiClient
+import az.ada.glassesav.translate.Lang
 import com.meta.wearable.dat.core.types.RegistrationState
 import java.util.Locale
 
@@ -72,6 +76,8 @@ fun CaptureScreen(
           OutlinedButton(onClick = vm::stopCapture, enabled = s.capturing) { Text("Stop") }
           OutlinedButton(onClick = vm::addMarker, enabled = s.capturing) { Text("Marker") }
         }
+
+        TranslationCard(s, vm)
 
         // Replay the last capture: video in the box below, audio on the glasses' speakers.
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -150,6 +156,81 @@ fun CaptureScreen(
     }
   }
 }
+
+/**
+ * Live translation (SR5, SR7, SR8): on/off and direction, current step, and the transcript of this session with
+ * the delay of each step. "first sound" = time from the speaker stopping to the first translated sound.
+ */
+@Composable
+private fun TranslationCard(s: UiState, vm: CaptureViewModel) {
+  Card(Modifier.fillMaxWidth()) {
+    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Live translation", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Switch(
+            checked = s.translationEnabled,
+            onCheckedChange = vm::setTranslationEnabled,
+            enabled = s.translationAvailable && !s.capturing,
+        )
+      }
+      if (!s.translationAvailable) {
+        Text(
+            "No Gemini API key in this build. Add gemini_api_key=... to local.properties, Sync, and rebuild.",
+            color = Red,
+            fontSize = 12.sp,
+        )
+        return@Column
+      }
+      Text("The other person speaks:", fontSize = 12.sp)
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (lang in Lang.entries) {
+          val label = "${lang.title} -> ${lang.other.title}"
+          if (s.translateFrom == lang) Button(onClick = {}) { Text(label, fontSize = 12.sp) }
+          else OutlinedButton(onClick = { vm.setTranslateFrom(lang) }) { Text(label, fontSize = 12.sp) }
+        }
+      }
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = s.allowPhoneSpeaker, onCheckedChange = vm::setAllowPhoneSpeaker)
+        Text("Play on phone if glasses speakers fail (test option)", fontSize = 12.sp)
+      }
+      if (s.translationStatus.isNotEmpty()) Text(s.translationStatus, color = Green, fontSize = 13.sp)
+      if (s.turns.isEmpty()) {
+        Text(
+            if (s.capturing && s.translationEnabled) "Speak a sentence, then pause: the translation plays on the glasses."
+            else "Translations of this session will appear here.",
+            fontSize = 12.sp,
+        )
+      }
+      // Newest first
+      for (t in s.turns.asReversed()) {
+        Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+          Text("#${t.id} ${t.from.code.uppercase()}: ${t.heard.ifEmpty { "..." }}", fontSize = 13.sp)
+          Text(
+              "${t.from.other.code.uppercase()}: ${t.translated.ifEmpty { "..." }}",
+              fontSize = 13.sp,
+              fontWeight = FontWeight.Bold,
+          )
+          if (t.done) {
+            val timing =
+                if (t.totalMs >= 0) {
+                  "first sound ${sec(t.totalMs)} s after speaker stopped  (pause ${sec(t.pauseMs)} + text ${sec(t.sttMs)} + " +
+                      "translate ${sec(t.mtMs)} + voice ${sec(t.ttsFirstMs)})"
+                } else "text ${sec(t.sttMs)} s, translate ${sec(t.mtMs)} s"
+            Text(timing, fontSize = 11.sp, color = if (t.totalMs in 0..3000 && t.retries.isEmpty()) Green else Amber)
+            if (t.playedOn.isNotEmpty()) Text("played on: ${t.playedOn}; voice: ${t.voiceModel}", fontSize = 11.sp)
+          }
+          // Slowed by the API limit, not the model: report these sentences separately.
+          for (r in t.retries) {
+            Text("⚠ Rate-limited, retried (+${sec(GeminiClient.RETRY_WAIT_MS)} s): $r", fontSize = 11.sp, color = Amber)
+          }
+          t.error?.let { Text("Error: $it", fontSize = 11.sp, color = Red) }
+        }
+      }
+    }
+  }
+}
+
+private fun sec(ms: Long) = if (ms < 0) "-" else String.format(Locale.US, "%.1f", ms / 1000.0)
 
 @Composable
 private fun SourcePanel(s: UiState) {

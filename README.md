@@ -84,6 +84,34 @@ Copy sessions to the laptop:
 adb pull /sdcard/Android/data/az.ada.glassesav/files/sessions .
 ```
 
+## 2b. Live translation (speech-to-text -> translation -> speech on the glasses)
+
+While capturing, the app translates what the other person says and plays it on the glasses' speakers. Models
+(chosen from the benchmark in `research/asr`, 2026-12-02): speech-to-text and translation
+`gemini-3.5-flash-lite`, text-to-speech `gemini-3.8-flash-tts` (voice "Kore").
+
+1. Put the Gemini API key in `local.properties` (never commit it), click **Sync Now**, rebuild:
+   ```
+   gemini_api_key=YOUR_KEY
+   ```
+   The key is built into the APK: install debug builds only on your own phone and don't share the APK.
+2. In the app, under **Live translation**: switch it on and choose the direction (the language the *other*
+   person speaks), then **Start**.
+3. Speak a sentence and pause: after ~0.6 s of silence the sentence is translated and played on the glasses.
+   The phone shows each sentence, its translation and the delay of each step ("first sound X s after
+   speaker stopped" = pause + speech-to-text + translation + first sound of the voice; SR7 target <= 3 s).
+
+How it works (`app/.../translate/`): `UtteranceDetector` cuts sentences by loudness (speech = 6 dB above
+the recent background, end = 0.6 s pause), `GeminiClient` makes the three calls (same prompts as
+`research/asr/stage_benchmark.py`), `TranslationPlayer` streams the voice to the glasses' Bluetooth media
+output, `LiveTranslator` runs them in order. The microphone is ignored while a translation plays, so the
+glasses do not translate their own speakers. There is no speaker selection or extraction yet: the
+wearer's own speech is translated too.
+
+Free API keys are rate-limited (429 "too many requests"); a translation then fails or is slow. Turn on
+billing for reliable tests and demos. If the glasses' speakers are not available while streaming, the
+test option **Play on phone if glasses speakers fail** plays the translation wherever Android routes it.
+
 ## 3. Windows setup, build, install
 
 1. **Android Studio** (any recent version). **Gradle JDK must be 17 or 21.** Gradle 8.14.1 cannot

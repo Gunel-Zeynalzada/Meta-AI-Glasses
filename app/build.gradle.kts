@@ -40,6 +40,16 @@ android {
         localProperties.getProperty("mwdat_application_id", "0")
     manifestPlaceholders["mwdat_client_token"] =
         localProperties.getProperty("mwdat_client_token", "0")
+
+    // Gemini API key for live translation (translate/GeminiClient), from local.properties:
+    //   gemini_api_key=...
+    // Empty = live translation is switched off in the app. The key ends up inside the APK, so only install
+    // debug builds on your own phone and never share the APK.
+    buildConfigField(
+        "String",
+        "GEMINI_API_KEY",
+        "\"" + localProperties.getProperty("gemini_api_key", "").trim().replace("\"", "") + "\"",
+    )
   }
 
   buildTypes {

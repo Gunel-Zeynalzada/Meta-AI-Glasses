@@ -1,0 +1,6 @@
+# Speech-recognition evaluation (tested with Python 3.12 on Windows, 2026-11-26)
+faster-whisper==1.2.1   # Whisper models via CTranslate2; also brings huggingface_hub and Silero VAD
+jiwer==4.0.0            # WER / CER
+av==18.1.1              # audio decoding; av 19 removed an option faster-whisper 1.2.1 still uses
+openai==3.60.0          # OpenAI speech-to-text, translation and text-to-speech (openai_pipeline.py)
+sacrebleu==2.6.0        # BLEU / chrF translation scores

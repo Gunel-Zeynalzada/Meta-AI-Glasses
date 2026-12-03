@@ -15,3 +15,14 @@
 *.mp4
 research/easycom/data/
 research/recordings/
+
+# Speech-recognition evaluation (research/asr): local environment, downloaded/recorded audio,
+# machine-specific manifests and results (results contain transcripts of recorded people)
+research/asr/.venv/
+research/asr/data/
+research/asr/manifests/
+research/asr/results/
+# OpenAI API key (openai_pipeline.py); never commit
+research/asr/.env
+.env
+__pycache__/

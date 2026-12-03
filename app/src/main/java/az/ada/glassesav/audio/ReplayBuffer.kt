@@ -67,16 +67,7 @@ class ReplayBuffer(context: Context) : AudioChunkProcessor {
    * Finds the glasses' Bluetooth media output. Prefers a device whose name matches [glassesName]
    * (the name reported by the DAT SDK). Returns null if no Bluetooth media output exists.
    */
-  fun findGlassesOutput(glassesName: String?): AudioDeviceInfo? {
-    val outputs =
-        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.type in GLASSES_OUTPUT_TYPES }
-    if (outputs.isEmpty()) return null
-    val wanted = glassesName?.lowercase()?.takeIf { it.isNotBlank() }
-    return outputs.firstOrNull { d ->
-      val n = d.productName.toString().lowercase()
-      wanted != null && (n.contains(wanted) || wanted.contains(n))
-    } ?: outputs.first()
-  }
+  fun findGlassesOutput(glassesName: String?): AudioDeviceInfo? = findGlassesOutput(audioManager, glassesName)
 
   /**
    * Plays the buffered audio once on the glasses' speakers.
@@ -192,9 +183,9 @@ class ReplayBuffer(context: Context) : AudioChunkProcessor {
     playThread = null
   }
 
-  private companion object {
-    const val TAG = "ReplayBuffer"
-    const val MAX_SECONDS = 600 // 10 min = ~19 MB at 16 kHz mono 16-bit
+  companion object {
+    private const val TAG = "ReplayBuffer"
+    private const val MAX_SECONDS = 600 // 10 min = ~19 MB at 16 kHz mono 16-bit
 
     /** Bluetooth output types the glasses' speakers can appear as (classic media or LE Audio). */
     val GLASSES_OUTPUT_TYPES =
@@ -203,5 +194,17 @@ class ReplayBuffer(context: Context) : AudioChunkProcessor {
             AudioDeviceInfo.TYPE_BLE_HEADSET,
             AudioDeviceInfo.TYPE_BLE_SPEAKER,
         )
+
+    /** Also used for live translation playback (translate/TranslationPlayer). */
+    fun findGlassesOutput(audioManager: AudioManager, glassesName: String?): AudioDeviceInfo? {
+      val outputs =
+          audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.type in GLASSES_OUTPUT_TYPES }
+      if (outputs.isEmpty()) return null
+      val wanted = glassesName?.lowercase()?.takeIf { it.isNotBlank() }
+      return outputs.firstOrNull { d ->
+        val n = d.productName.toString().lowercase()
+        wanted != null && (n.contains(wanted) || wanted.contains(n))
+      } ?: outputs.first()
+    }
   }
 }
